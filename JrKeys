@@ -1,0 +1,234 @@
+print("[JR KeyGen] inicio")
+
+if _G.__JRKeyGenCleanup then pcall(_G.__JRKeyGenCleanup) end
+
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+
+local LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+local PERSIST_FILE = "JR_KeySystem_Data.json"
+
+local DURATION_OPTIONS = {
+	{ label = "1 día",   days = 1, seconds = 1 * 24 * 60 * 60 },
+	{ label = "2 días",  days = 2, seconds = 2 * 24 * 60 * 60 },
+	{ label = "3 días",  days = 3, seconds = 3 * 24 * 60 * 60 },
+	{ label = "7 días",  days = 7, seconds = 7 * 24 * 60 * 60 },
+}
+
+local selectedDuration = DURATION_OPTIONS[4] -- Por defecto: 7 días
+
+local HttpService = game:GetService("HttpService")
+
+_G.__JRKeySystem = _G.__JRKeySystem or {
+	issuedKeys = {},     -- [key] = { createdAt = timestamp, durationSeconds = number, durationDays = number, activated = bool }
+	activatedKeys = {},  -- [key] = { activatedAt = timestamp, expiresAt = timestamp, ownerDeviceId = string }
+	usedRandomCodes = {} -- [code] = true para evitar repeticiones
+}
+
+local function canUseFileSystem()
+	return typeof(isfile) == "function"
+		and typeof(readfile) == "function"
+		and typeof(writefile) == "function"
+end
+
+local function saveKeySystemState()
+	if not canUseFileSystem() then return end
+	pcall(function()
+		local payload = {
+			issuedKeys = _G.__JRKeySystem.issuedKeys,
+			activatedKeys = _G.__JRKeySystem.activatedKeys,
+			usedRandomCodes = _G.__JRKeySystem.usedRandomCodes,
+		}
+		writefile(PERSIST_FILE, HttpService:JSONEncode(payload))
+	end)
+end
+
+local function loadKeySystemState()
+	if not canUseFileSystem() then return end
+	pcall(function()
+		if isfile(PERSIST_FILE) then
+			local raw = readfile(PERSIST_FILE)
+			local decoded = HttpService:JSONDecode(raw)
+			if typeof(decoded) == "table" then
+				if typeof(decoded.issuedKeys) == "table" then
+					_G.__JRKeySystem.issuedKeys = decoded.issuedKeys
+				end
+				if typeof(decoded.activatedKeys) == "table" then
+					_G.__JRKeySystem.activatedKeys = decoded.activatedKeys
+				end
+				if typeof(decoded.usedRandomCodes) == "table" then
+					_G.__JRKeySystem.usedRandomCodes = decoded.usedRandomCodes
+				end
+			end
+		end
+	end)
+end
+
+loadKeySystemState()
+
+local rng = Random.new(os.clock() * 1000000 + os.time())
+
+local function randomLetters(count)
+	local chars = {}
+	for i = 1, count do
+		local idx = rng:NextInteger(1, #LETTERS)
+		chars[i] = string.sub(LETTERS, idx, idx)
+	end
+	return table.concat(chars)
+end
+
+local function generateUniqueKey(durationOption)
+	local chosen = durationOption or selectedDuration
+	local maxAttempts = 5000
+	for _ = 1, maxAttempts do
+		local part1 = randomLetters(rng:NextInteger(4, 6))
+		local part2 = randomLetters(rng:NextInteger(4, 6))
+		local comboKey = part1 .. "-" .. part2
+		local fullKey = "KEY-" .. comboKey
+
+		if not _G.__JRKeySystem.usedRandomCodes[comboKey]
+			and not _G.__JRKeySystem.issuedKeys[fullKey]
+			and not _G.__JRKeySystem.activatedKeys[fullKey] then
+
+			_G.__JRKeySystem.usedRandomCodes[comboKey] = true
+			_G.__JRKeySystem.issuedKeys[fullKey] = {
+				createdAt = os.time(),
+				durationSeconds = chosen.seconds,
+				durationDays = chosen.days,
+				activated = false
+			}
+			saveKeySystemState()
+			return fullKey, chosen
+		end
+	end
+	error("[JR KeyGen] No se pudo generar una key única tras múltiples intentos.")
+end
+
+local function copyToClipboardSafe(text)
+	if typeof(setclipboard) == "function" then
+		pcall(function() setclipboard(text) end)
+		return true
+	end
+	return false
+end
+
+local Window = Rayfield:CreateWindow({
+	Name = "JR | Generador de Keys",
+	LoadingTitle = "Cargando Generador...",
+	LoadingSubtitle = "1, 2, 3 o 7 días • 1 dispositivo por key",
+	ConfigurationSaving = {
+		Enabled = false
+	},
+	KeySystem = false
+})
+
+local GenTab = Window:CreateTab("Generar Key", 4483362458)
+GenTab:CreateSection("Duración de la Key")
+
+local DurationLabel = GenTab:CreateLabel("Duración seleccionada: " .. selectedDuration.label)
+local LastKeyLabel = GenTab:CreateLabel("Última Key: Ninguna generada aún")
+local StatusLabel = GenTab:CreateLabel("El tiempo corre exacto desde que se activa")
+
+local durationExpanded = false
+local durationButtons = {}
+
+local function formatDurationHeaderText()
+	local arrow = durationExpanded and "▲" or "▼"
+	return "Elegir Duración (" .. selectedDuration.label .. ")          " .. arrow
+end
+
+local ExpandDurationButton = GenTab:CreateButton({
+	Name = formatDurationHeaderText(),
+	Callback = function()
+		durationExpanded = not durationExpanded
+		pcall(function()
+			ExpandDurationButton:Set(formatDurationHeaderText())
+		end)
+		for _, entry in ipairs(durationButtons) do
+			pcall(function()
+				entry.Button.Visible = durationExpanded
+			end)
+		end
+	end,
+})
+
+local function refreshDurationLabels()
+	for _, entry in ipairs(durationButtons) do
+		local isSelected = (entry.option.days == selectedDuration.days)
+		local prefix = isSelected and "●  " or "○  "
+		pcall(function()
+			entry.Button:Set(prefix .. entry.option.label)
+		end)
+	end
+	pcall(function()
+		ExpandDurationButton:Set(formatDurationHeaderText())
+	end)
+	pcall(function()
+		DurationLabel:Set("Duración seleccionada: " .. selectedDuration.label)
+	end)
+end
+
+for _, opt in ipairs(DURATION_OPTIONS) do
+	local isSelected = (opt.days == selectedDuration.days)
+	local optBtn = GenTab:CreateButton({
+		Name = (isSelected and "●  " or "○  ") .. opt.label,
+		Callback = function()
+			selectedDuration = opt
+			refreshDurationLabels()
+			Rayfield:Notify({
+				Title = "Duración Elegida",
+				Content = "Las próximas keys durarán " .. opt.label .. " al activarse.",
+				Duration = 2.5
+			})
+		end,
+	})
+	pcall(function()
+		optBtn.Button.Visible = false
+	end)
+	table.insert(durationButtons, { option = opt, Button = optBtn })
+end
+
+GenTab:CreateSection("Generar Key")
+
+GenTab:CreateButton({
+	Name = "Generar Key",
+	Callback = function()
+		local ok, newKey, usedOpt = pcall(generateUniqueKey, selectedDuration)
+		if not ok or not newKey then
+			Rayfield:Notify({
+				Title = "Error",
+				Content = "No se pudo generar una key única.",
+				Duration = 3
+			})
+			return
+		end
+
+		local durText = (usedOpt and usedOpt.label) or selectedDuration.label
+		local copied = copyToClipboardSafe(newKey)
+		pcall(function()
+			LastKeyLabel:Set("Última Key: " .. newKey .. " (" .. durText .. ")")
+			StatusLabel:Set(copied and ("Copiada (" .. durText .. " al activarse)") or ("Generada (" .. durText .. " al activarse)"))
+		end)
+
+		Rayfield:Notify({
+			Title = "Key Generada (" .. durText .. ")",
+			Content = newKey .. (copied and " (copiada)" or ""),
+			Duration = 4
+		})
+	end,
+})
+
+local ControlTab = Window:CreateTab("Ajustes", 4483362458)
+ControlTab:CreateSection("Ventana")
+
+ControlTab:CreateButton({
+	Name = "Cerrar Generador",
+	Callback = function()
+		pcall(function() Rayfield:Destroy() end)
+	end,
+})
+
+_G.__JRKeyGenCleanup = function()
+	pcall(function() Rayfield:Destroy() end)
+end
+
+print("[JR KeyGen] listo")
